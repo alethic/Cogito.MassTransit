@@ -14,7 +14,7 @@ Extensions for MassTransit: register consumers and sagas from attributes, fan a 
 
 **[Cogito.MassTransit.Scheduler.Quartz](https://www.nuget.org/packages/Cogito.MassTransit.Scheduler.Quartz)** — Keeps the periodic schedule in Quartz.
 
-**[Cogito.MassTransit.Scheduler.Hangfire](https://www.nuget.org/packages/Cogito.MassTransit.Scheduler.Hangfire)** — Keeps the periodic schedule as Hangfire recurring jobs.
+**[Cogito.MassTransit.Scheduler.Hangfire](https://www.nuget.org/packages/Cogito.MassTransit.Scheduler.Hangfire)** — Keeps the periodic schedule as Hangfire recurring jobs, and runs MassTransit's scheduled messages on the same Hangfire server.
 
 **[Cogito.MassTransit.DependencyInjection](https://www.nuget.org/packages/Cogito.MassTransit.DependencyInjection)** — Registers consumers, sagas and activities from attributes on the types themselves, onto any bus.
 
