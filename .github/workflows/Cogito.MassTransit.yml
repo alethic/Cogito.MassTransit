@@ -6,10 +6,12 @@ on:
     branches:
     - main
     - develop
+    - support/**
   pull_request:
     branches:
     - main
     - develop
+    - support/**
   release:
     types:
     - created
@@ -177,6 +179,7 @@ jobs:
     permissions:
       contents: write
       packages: write
+      id-token: write
     steps:
     - name: Checkout Source
       uses: actions/checkout@v6
@@ -204,16 +207,38 @@ jobs:
       with:
         name: nuget
         path: dist/nuget
+    # A tag build publishes what GitVersion computed, so stop before publishing anything when that is not the tag:
+    # GitVersion's defaults give a tag on a release/* branch the next minor version.
+    - name: Check Version
+      if: github.ref_type == 'tag'
+      shell: pwsh
+      run: |
+        if ($env:VERSION -ne $env:TAG) {
+            throw "GitVersion computed $env:VERSION for the tag $env:TAG."
+        }
+      env:
+        VERSION: ${{ steps.GitVersion.outputs.fullSemVer }}
+        TAG: ${{ github.ref_name }}
+    # Trusted publishing, as on main: no stored key. It comes before the release, so a failed login publishes nothing.
+    - name: NuGet Login
+      if: github.ref_type == 'tag'
+      id: NuGetLogin
+      uses: NuGet/login@v1
+      with:
+        user: ${{ secrets.NUGET_USER }}
+    # The 2.x line never becomes the repository's latest release; commit makes any tag the action creates point at
+    # the built commit.
     - name: Create Release
       if: github.ref_type == 'tag'
       uses: ncipollo/release-action@v1
       with:
         tag: ${{ steps.GitVersion.outputs.semVer }}
+        commit: ${{ github.sha }}
         allowUpdates: true
         omitBodyDuringUpdate: true
         replacesArtifacts: true
         artifacts: dist/nuget/*.nupkg,dist/nuget/*.snupkg
-        makeLatest: true
+        makeLatest: false
         token: ${{ secrets.GITHUB_TOKEN }}
     - name: Push NuGet (GitHub)
       shell: pwsh
@@ -227,4 +252,4 @@ jobs:
       run: dotnet nuget push dist/nuget/*.nupkg --source $env:NUGET_REPOS --api-key $env:NUGET_TOKEN --skip-duplicate
       env:
         NUGET_REPOS: https://api.nuget.org/v3/index.json
-        NUGET_TOKEN: ${{ secrets.NUGET_TOKEN }}
+        NUGET_TOKEN: ${{ steps.NuGetLogin.outputs.NUGET_API_KEY }}
