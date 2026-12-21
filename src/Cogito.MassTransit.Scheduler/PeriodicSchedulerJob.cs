@@ -71,20 +71,20 @@ namespace Cogito.MassTransit.Scheduler
                 await context.Scheduler.AddJob(job, true);
 
             // schedule job only if triggers do not match
-            var n = GetTriggers().OrderBy(i => i.Key).ToList();
             var o = (await context.Scheduler.GetTriggersOfJob(JOB_KEY)).OrderBy(i => i.Key).ToList();
-            if (Enumerable.SequenceEqual(n, o, new TriggerEqualityComparer()) == false)
+            if (Enumerable.SequenceEqual(GetTriggers().OrderBy(i => i.Key), o, new TriggerEqualityComparer()) == false)
             {
-                // reschedule job
+                // reschedule job, with the triggers built only after the store work, so that a boundary passing
+                // during that work cannot leave a start in the past when Quartz checks it
                 await context.Scheduler.UnscheduleJobs(o.Select(i => i.Key).ToList());
-                await context.Scheduler.ScheduleJob(job, n, true);
+                await context.Scheduler.ScheduleJob(job, GetTriggers().ToList(), true);
             }
             else
             {
-                // resume any errored triggers
+                // reset any errored triggers: resuming leaves a trigger in error as it is
                 foreach (var t in o)
                     if (await context.Scheduler.GetTriggerState(t.Key) == TriggerState.Error)
-                        await context.Scheduler.ResumeTrigger(t.Key);
+                        await context.Scheduler.ResetTriggerFromErrorState(t.Key);
             }
         }
 
@@ -113,15 +113,30 @@ namespace Cogito.MassTransit.Scheduler
         /// <returns></returns>
         ITrigger CreateTrigger(string key, TimeSpan interval)
         {
-            var now = DateTime.Now;
-
             return TriggerBuilder.Create()
                 .ForJob(JOB_KEY)
                 .WithIdentity(new TriggerKey(key, TRIGGER_GROUP))
                 .UsingJobData("Interval", interval.ToString())
                 .WithSimpleSchedule(x => x.WithInterval(interval).RepeatForever().WithMisfireHandlingInstructionNextWithRemainingCount())
-                .StartAt(new DateTimeOffset(now.Year, now.Month, now.Day, 0, 0, 0, TimeSpan.Zero))
+                .StartAt(GetNextBoundary(SystemTime.UtcNow(), interval))
                 .Build();
+        }
+
+        /// <summary>
+        /// Gets the first boundary of the interval after the given time. The boundaries are the whole multiples of the
+        /// interval, so every interval that divides a day has one at 00:00 UTC.
+        /// </summary>
+        /// <remarks>
+        /// A pulse has to start in the future. Quartz 3.17 and later move the past start of a repeating simple trigger to
+        /// the moment it is scheduled, which fires the trigger at once and takes it off its boundaries.
+        /// </remarks>
+        /// <param name="now"></param>
+        /// <param name="interval"></param>
+        /// <returns></returns>
+        static DateTimeOffset GetNextBoundary(DateTimeOffset now, TimeSpan interval)
+        {
+            var ticks = now.UtcTicks;
+            return new DateTimeOffset(ticks - ticks % interval.Ticks + interval.Ticks, TimeSpan.Zero);
         }
 
     }

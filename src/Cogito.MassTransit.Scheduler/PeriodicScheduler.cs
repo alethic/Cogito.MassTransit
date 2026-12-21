@@ -123,16 +123,17 @@ namespace Cogito.MassTransit.Scheduler
             // all currently registered triggers
             var triggers = await scheduler.GetTriggersOfJob(JOB_KEY);
 
-            // remove any unnecessary triggers
-            foreach (var t in triggers.Where(i => i.Key != TRIGGER_KEY))
+            // find existing matching trigger, by value: a stored trigger comes back with its own key instance
+            var trigger = triggers.FirstOrDefault(i => i.Key.Equals(TRIGGER_KEY));
+
+            // remove any other triggers
+            foreach (var t in triggers.Where(i => ReferenceEquals(i, trigger) == false))
                 await scheduler.UnscheduleJob(t.Key);
 
-            // remove any additional triggers
-            foreach (var t in triggers.Skip(1))
-                await scheduler.UnscheduleJob(t.Key);
+            // reset the trigger if it is in error, since it would never fire again and the pulses would go unmaintained
+            if (trigger != null && await scheduler.GetTriggerState(TRIGGER_KEY) == TriggerState.Error)
+                await scheduler.ResetTriggerFromErrorState(TRIGGER_KEY);
 
-            // find existing matching trigger
-            var trigger = triggers.FirstOrDefault();
             if (trigger == null)
             {
                 trigger = TriggerBuilder.Create()
