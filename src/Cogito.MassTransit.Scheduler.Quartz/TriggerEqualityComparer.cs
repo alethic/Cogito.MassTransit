@@ -3,10 +3,20 @@ using System.Collections.Generic;
 using System.Linq;
 
 using Quartz;
+using Quartz.Impl.Triggers;
 
 namespace Cogito.MassTransit.Scheduler.QuartzIntegration
 {
 
+    /// <summary>
+    /// Compares triggers by the schedule they describe.
+    /// </summary>
+    /// <remarks>
+    /// A simple trigger that repeats forever is compared by where its start falls within its interval, not by the start
+    /// itself: two such triggers fire at the same instants once both have started. A trigger built again later starts
+    /// at a later boundary than the stored one it matches, and Quartz 3.17 and later move a past start to the moment
+    /// the trigger is scheduled, so comparing starts exactly would never match a stored trigger.
+    /// </remarks>
     public class TriggerEqualityComparer :
         IEqualityComparer<ITrigger>
     {
@@ -55,15 +65,15 @@ namespace Cogito.MassTransit.Scheduler.QuartzIntegration
                 i => i.JobKey,
                 i => i.Key,
                 i => i.MisfireInstruction,
-                i => i.Priority,
-                i => i.StartTimeUtc);
+                i => i.Priority);
         }
 
         bool TriggerEquals(ISimpleTrigger x, ISimpleTrigger y)
         {
             return TriggerEquals((ITrigger)x, (ITrigger)y) && Equals(x, y,
                 i => i.RepeatCount,
-                i => i.RepeatInterval);
+                i => i.RepeatInterval,
+                i => GetStart(i));
         }
 
         bool TriggerEquals(ICalendarIntervalTrigger x, ICalendarIntervalTrigger y)
@@ -73,6 +83,7 @@ namespace Cogito.MassTransit.Scheduler.QuartzIntegration
                 i => i.RepeatInterval,
                 i => i.RepeatIntervalUnit,
                 i => i.SkipDayIfHourDoesNotExist,
+                i => i.StartTimeUtc,
                 i => i.TimeZone);
         }
 
@@ -85,6 +96,7 @@ namespace Cogito.MassTransit.Scheduler.QuartzIntegration
                 i => i.RepeatInterval,
                 i => i.RepeatIntervalUnit,
                 i => i.StartTimeOfDay,
+                i => i.StartTimeUtc,
                 i => i.TimeZone);
         }
 
@@ -92,7 +104,21 @@ namespace Cogito.MassTransit.Scheduler.QuartzIntegration
         {
             return TriggerEquals((ITrigger)x, (ITrigger)y) && Equals(x, y,
                 i => i.CronExpressionString,
+                i => i.StartTimeUtc,
                 i => i.TimeZone);
+        }
+
+        /// <summary>
+        /// Gets the part of a simple trigger's start that decides when it fires.
+        /// </summary>
+        /// <param name="trigger"></param>
+        /// <returns></returns>
+        static object GetStart(ISimpleTrigger trigger)
+        {
+            if (trigger.RepeatCount == SimpleTriggerImpl.RepeatIndefinitely && trigger.RepeatInterval > TimeSpan.Zero)
+                return trigger.StartTimeUtc.UtcTicks % trigger.RepeatInterval.Ticks;
+
+            return trigger.StartTimeUtc;
         }
 
         public int GetHashCode(ITrigger obj)
