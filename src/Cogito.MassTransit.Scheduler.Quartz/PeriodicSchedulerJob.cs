@@ -1,5 +1,4 @@
-﻿using System;
-using System.Collections.Generic;
+﻿using System.Collections.Generic;
 using System.Linq;
 using System.Threading.Tasks;
 
@@ -14,7 +13,8 @@ namespace Cogito.MassTransit.Scheduler.QuartzIntegration
     public class PeriodicSchedulerJob : IJob
     {
 
-        const int VERSION = 2;
+        // 3: pulses start on their boundaries; earlier versions, which would re-create them off their boundaries, leave the job alone
+        const int VERSION = 3;
         const string JOB_GROUP = "Cogito.MassTransit.Scheduler";
         const string JOB_NAME = "Periodic";
         const string TRIGGER_GROUP = "Cogito.MassTransit.Scheduler.Periodic";
@@ -63,20 +63,20 @@ namespace Cogito.MassTransit.Scheduler.QuartzIntegration
                 await context.Scheduler.AddJob(job, true, context.CancellationToken);
 
             // schedule job only if triggers do not match
-            var n = GetTriggers().OrderBy(i => i.Key).ToList();
             var o = (await context.Scheduler.GetTriggersOfJob(JOB_KEY)).OrderBy(i => i.Key).ToList();
-            if (Enumerable.SequenceEqual(n, o, new TriggerEqualityComparer()) == false)
+            if (Enumerable.SequenceEqual(GetTriggers().OrderBy(i => i.Key), o, new TriggerEqualityComparer()) == false)
             {
-                // reschedule job
+                // reschedule job, with the triggers built only after the store work, so that a boundary passing
+                // during that work cannot leave a start in the past when Quartz checks it
                 await context.Scheduler.UnscheduleJobs(o.Select(i => i.Key).ToList());
-                await context.Scheduler.ScheduleJob(job, n, true);
+                await context.Scheduler.ScheduleJob(job, GetTriggers().ToList(), true);
             }
             else
             {
-                // resume any errored triggers
+                // reset any errored triggers: resuming leaves a trigger in error as it is
                 foreach (var t in o)
                     if (await context.Scheduler.GetTriggerState(t.Key) == TriggerState.Error)
-                        await context.Scheduler.ResumeTrigger(t.Key);
+                        await context.Scheduler.ResetTriggerFromErrorState(t.Key);
             }
         }
 
@@ -91,25 +91,26 @@ namespace Cogito.MassTransit.Scheduler.QuartzIntegration
 
         IEnumerable<ITrigger> GetTriggers()
         {
-            return PeriodicInterval.All.Select(i => CreateTrigger(i.Name, i.Interval));
+            return PeriodicInterval.All.Select(CreateTrigger);
         }
 
         /// <summary>
-        /// Creates a new periodic trigger.
+        /// Creates a new periodic trigger, first due at the next boundary of its interval.
         /// </summary>
-        /// <param name="key"></param>
+        /// <remarks>
+        /// A pulse has to start in the future. Quartz 3.17 and later move the past start of a repeating simple trigger to
+        /// the moment it is scheduled, which fires the trigger at once and takes it off its boundaries.
+        /// </remarks>
         /// <param name="interval"></param>
         /// <returns></returns>
-        ITrigger CreateTrigger(string key, TimeSpan interval)
+        ITrigger CreateTrigger(PeriodicInterval interval)
         {
-            var now = DateTime.Now;
-
             return TriggerBuilder.Create()
                 .ForJob(JOB_KEY)
-                .WithIdentity(new TriggerKey(key, TRIGGER_GROUP))
-                .UsingJobData(PeriodicJob.IntervalKey, interval.ToString())
-                .WithSimpleSchedule(x => x.WithInterval(interval).RepeatForever().WithMisfireHandlingInstructionNextWithRemainingCount())
-                .StartAt(new DateTimeOffset(now.Year, now.Month, now.Day, 0, 0, 0, TimeSpan.Zero))
+                .WithIdentity(new TriggerKey(interval.Name, TRIGGER_GROUP))
+                .UsingJobData(PeriodicJob.IntervalKey, interval.Interval.ToString())
+                .WithSimpleSchedule(x => x.WithInterval(interval.Interval).RepeatForever().WithMisfireHandlingInstructionNextWithRemainingCount())
+                .StartAt(interval.GetScheduledFireTime(SystemTime.UtcNow()) + interval.Interval)
                 .Build();
         }
 
